@@ -84,6 +84,8 @@ class TistorySelectors:
             ".btn_done",
         ],
         "final_publish_btn": [
+            "button#publish-btn",
+            "#publish-btn",
             "button:has-text('공개 발행')",
             "button:has-text('발행')",
             "button:has-text('확인')",
@@ -91,7 +93,10 @@ class TistorySelectors:
             ".btn_confirm",
         ],
         "draft_btn": [
+            "a.action:has-text('임시저장')",
             "button:has-text('임시저장')",
+            "a:has-text('임시저장')",
+            "[role='button']:has-text('임시저장')",
             "button:has-text('저장')",
             ".btn_save",
             ".btn_draft",
@@ -103,6 +108,18 @@ class TistorySelectors:
             "button:has-text('이미지')",
             "button[data-name='image']",
             ".btn_photo",
+        ],
+        "image_attach_btn": [
+            "[role='button'][aria-label='첨부']",
+            ".mce-menubtn[aria-label='첨부']",
+            "button:has(.mce-i-image)",
+            "#attach-layer-btn",
+        ],
+        "image_menu_item": [
+            "#attach-image",
+            "[role='menuitem']#attach-image",
+            ".mce-tistory-attach-item:has-text('사진')",
+            ".mce-menu [role='menuitem']:has-text('사진')",
         ],
         "file_input": [
             "input[type='file']",
@@ -129,5 +146,7 @@ POST_WRITE_COMPLETE_BTN = TistorySelectors.POST_WRITE["complete_btn"]
 POST_WRITE_FINAL_PUBLISH_BTN = TistorySelectors.POST_WRITE["final_publish_btn"]
 POST_WRITE_DRAFT_BTN = TistorySelectors.POST_WRITE["draft_btn"]
 POST_WRITE_IMAGE_UPLOAD_BTN = TistorySelectors.POST_WRITE["image_upload_btn"]
+POST_WRITE_IMAGE_ATTACH_BTN = TistorySelectors.POST_WRITE["image_attach_btn"]
+POST_WRITE_IMAGE_MENU_ITEM = TistorySelectors.POST_WRITE["image_menu_item"]
 POST_WRITE_FILE_INPUT = TistorySelectors.POST_WRITE["file_input"]
 POST_WRITE_UPLOADED_IMAGE = TistorySelectors.POST_WRITE["uploaded_image"]

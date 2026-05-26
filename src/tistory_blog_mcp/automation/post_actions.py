@@ -18,14 +18,11 @@ from .selectors import (
     POST_WRITE_TAG_INPUT,
     POST_WRITE_TITLE,
 )
-from ..config import config
+from ..config import BLOG_NAME_PATTERN, config, normalize_tistory_blog_name
 from ..utils.exceptions import ElementNotFoundError, PostError
 
 
 logger = logging.getLogger(__name__)
-
-BLOG_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
-
 
 class TistoryBlogPostError(PostError):
     """티스토리 글쓰기 관련 에러."""
@@ -36,9 +33,7 @@ def _as_list(selectors: str | list[str]) -> list[str]:
 
 
 def normalize_blog_name(blog_name: Optional[str]) -> str:
-    name = (blog_name or config.TISTORY_BLOG_NAME).strip().strip("/")
-    if name.endswith(".tistory.com"):
-        name = name.removesuffix(".tistory.com")
+    name = normalize_tistory_blog_name(blog_name or config.TISTORY_BLOG_NAME)
     if not BLOG_NAME_PATTERN.fullmatch(name):
         raise TistoryBlogPostError("유효하지 않은 티스토리 블로그 이름입니다.")
     return name
@@ -186,6 +181,53 @@ def _first_marker(text: str, markers: list[str]) -> str | None:
     return next((marker for marker in markers if marker in text), None)
 
 
+def _looks_like_html(content: str) -> bool:
+    html_tags = r"!doctype|html|head|body|main|article|section|h[1-6]|p|ul|ol|table|div"
+    return bool(re.search(rf"<\s*(?:{html_tags})\b", content, re.I))
+
+
+async def _set_tinymce_html_content(page: Page, content: str) -> bool:
+    try:
+        result = await page.evaluate(
+            """
+            (value) => {
+              if (!window.tinymce) {
+                return { success: false, reason: 'tinymce missing' };
+              }
+
+              const editor = window.tinymce.activeEditor
+                || window.tinymce.editors.find((item) => item && !item.removed);
+              if (!editor || !editor.initialized) {
+                return { success: false, reason: 'editor missing' };
+              }
+
+              const parsed = new DOMParser().parseFromString(value, 'text/html');
+              const html = parsed.body ? parsed.body.innerHTML.trim() : value;
+              editor.setContent(html || value, { format: 'html' });
+              editor.fire('input');
+              editor.fire('change');
+              editor.save();
+
+              return {
+                success: true,
+                text: editor.getContent({ format: 'text' }).trim().slice(0, 200)
+              };
+            }
+            """,
+            content,
+        )
+    except Exception as exc:
+        logger.debug("TinyMCE HTML 입력 실패: %s", exc)
+        return False
+
+    if result.get("success") and result.get("text"):
+        logger.info("TinyMCE HTML 본문 입력 완료")
+        return True
+
+    logger.debug("TinyMCE HTML 입력 결과가 비어 있습니다: %s", result)
+    return False
+
+
 async def _wait_for_action_result(
     page: Page,
     *,
@@ -316,6 +358,39 @@ async def fill_post_content(page: Page, content: str) -> None:
         )
 
     locator, selector = found
+    if _looks_like_html(content):
+        if await _set_tinymce_html_content(page, content):
+            return
+
+        try:
+            await locator.evaluate(
+                """
+                (node, value) => {
+                  const parsed = new DOMParser().parseFromString(value, 'text/html');
+                  const bodyHtml = parsed.body ? parsed.body.innerHTML.trim() : '';
+                  const html = bodyHtml || value;
+
+                  if ('value' in node && !node.isContentEditable) {
+                    node.value = html;
+                  } else {
+                    node.innerHTML = html;
+                  }
+
+                  node.dispatchEvent(new InputEvent('input', {
+                    bubbles: true,
+                    inputType: 'insertHTML',
+                    data: html
+                  }));
+                  node.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+                """,
+                content,
+            )
+            logger.info("HTML 본문 입력 완료 (%s)", selector)
+            return
+        except Exception as exc:
+            logger.debug("HTML 본문 입력 실패, 텍스트 입력으로 재시도 (%s): %s", selector, exc)
+
     await _replace_text(page, locator, content)
     logger.info("본문 입력 완료 (%s)", selector)
 
@@ -396,17 +471,42 @@ async def save_draft(page: Page) -> dict[str, Any]:
     }
 
 
+async def select_public_publish_option(page: Page) -> None:
+    """발행 레이어에서 공개 발행 옵션을 선택합니다."""
+    public_option = page.locator("input#open20").first
+    if await public_option.count() == 0:
+        raise TistoryBlogPostError("공개 발행 옵션을 찾을 수 없습니다.")
+
+    try:
+        await public_option.check(timeout=5000, force=True)
+    except Exception:
+        await public_option.click(timeout=5000, force=True)
+
+    await asyncio.sleep(0.3)
+
+    try:
+        checked = await public_option.is_checked(timeout=1000)
+    except Exception:
+        checked = False
+
+    if not checked:
+        raise TistoryBlogPostError("공개 발행 옵션을 선택할 수 없습니다.")
+
+
 async def publish_post(page: Page) -> dict[str, Any]:
     clicked = await _click_first(page, POST_WRITE_COMPLETE_BTN)
     if not clicked:
         raise TistoryBlogPostError("완료/발행 버튼을 찾을 수 없습니다.")
 
     await asyncio.sleep(1)
+    await select_public_publish_option(page)
 
     # 발행 설정 레이어가 열리는 경우 최종 발행 버튼을 한 번 더 누릅니다.
     final_clicked = await _click_first_in_dialog(page, POST_WRITE_FINAL_PUBLISH_BTN)
     if not final_clicked:
-        logger.info("최종 발행 버튼이 별도로 보이지 않아 첫 버튼 클릭 결과를 사용합니다.")
+        final_clicked = await _click_first(page, POST_WRITE_FINAL_PUBLISH_BTN)
+    if not final_clicked:
+        raise TistoryBlogPostError("최종 발행 버튼을 찾을 수 없습니다.")
 
     post_url = await _wait_for_action_result(
         page,

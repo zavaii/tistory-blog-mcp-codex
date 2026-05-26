@@ -2,17 +2,54 @@
 
 import os
 from pathlib import Path
+import re
 from typing import Any
+from urllib.parse import urlparse
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 
 project_root = Path(__file__).parent.parent.parent
-load_dotenv(project_root / ".env")
+env_path = project_root / ".env"
+env_file_values = dotenv_values(env_path)
+load_dotenv(env_path)
+
+
+def _env_value(name: str, default: str = "") -> str:
+    value = os.getenv(name)
+    if value:
+        return value
+
+    file_value = env_file_values.get(name)
+    if file_value:
+        return str(file_value)
+
+    return default
 
 
 def _bool_from_env(name: str, default: str = "false") -> bool:
-    return os.getenv(name, default).strip().lower() in {"1", "true", "yes", "on"}
+    return _env_value(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
+BLOG_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
+
+
+def normalize_tistory_blog_name(value: str | None) -> str:
+    """TISTORY_BLOG_NAME 입력값을 티스토리 서브도메인으로 정규화합니다."""
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+
+    # 흔한 오타인 https//sample.tistory.com 도 URL처럼 처리합니다.
+    raw = re.sub(r"^(https?)//", r"\1://", raw, flags=re.IGNORECASE)
+    parse_target = raw if "://" in raw else f"//{raw}"
+    parsed = urlparse(parse_target)
+    host = (parsed.netloc or parsed.path.split("/", 1)[0]).strip().strip("/")
+
+    if host.endswith(".tistory.com"):
+        host = host.removesuffix(".tistory.com")
+
+    return host.strip().strip("/")
 
 
 class Config:
@@ -20,41 +57,39 @@ class Config:
 
     # 티스토리 블로그 주소의 서브도메인 부분입니다.
     # 예: https://sample.tistory.com -> sample
-    TISTORY_BLOG_NAME: str = (
-        os.getenv("TISTORY_BLOG_NAME")
-        or os.getenv("TISTORY_BLOG_ID")
-        or ""
-    ).strip()
+    TISTORY_BLOG_NAME: str = normalize_tistory_blog_name(
+        _env_value("TISTORY_BLOG_NAME")
+        or _env_value("TISTORY_BLOG_ID")
+    )
 
     # 카카오/티스토리 로그인 계정. 저장 세션이 있으면 비워도 됩니다.
     TISTORY_LOGIN_ID: str = (
-        os.getenv("TISTORY_LOGIN_ID")
-        or os.getenv("TISTORY_BLOG_ID")
-        or ""
+        _env_value("TISTORY_LOGIN_ID")
+        or _env_value("TISTORY_BLOG_ID")
     ).strip()
     TISTORY_LOGIN_PASSWORD: str = (
-        os.getenv("TISTORY_LOGIN_PASSWORD")
-        or os.getenv("TISTORY_BLOG_PASSWORD")
-        or ""
+        _env_value("TISTORY_LOGIN_PASSWORD")
+        or _env_value("TISTORY_BLOG_PASSWORD")
     )
 
     HEADLESS: bool = _bool_from_env("HEADLESS", "true")
-    SLOW_MO: int = int(os.getenv("SLOW_MO", "0"))
+    SLOW_MO: int = int(_env_value("SLOW_MO", "0"))
 
-    LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").upper()
+    LOG_LEVEL: str = _env_value("LOG_LEVEL", "INFO").upper()
     SAVE_DEBUG_ARTIFACTS: bool = _bool_from_env("SAVE_DEBUG_ARTIFACTS", "false")
 
-    SESSION_STORAGE_PATH: str = os.getenv(
-        "SESSION_STORAGE_PATH", "playwright-state/tistory-auth.json"
+    SESSION_STORAGE_PATH: str = _env_value(
+        "SESSION_STORAGE_PATH",
+        "playwright-state/tistory-auth.json",
     )
-    SESSION_VALIDITY_HOURS: int = int(os.getenv("SESSION_VALIDITY_HOURS", "72"))
+    SESSION_VALIDITY_HOURS: int = int(_env_value("SESSION_VALIDITY_HOURS", "72"))
     MANUAL_LOGIN_TIMEOUT_SECONDS: int = int(
-        os.getenv("MANUAL_LOGIN_TIMEOUT_SECONDS", "180")
+        _env_value("MANUAL_LOGIN_TIMEOUT_SECONDS", "180")
     )
 
     IMAGE_UPLOAD_ALLOWED_DIRS: list[str] = [
         path.strip()
-        for path in os.getenv("IMAGE_UPLOAD_ALLOWED_DIRS", "blog-images").split(",")
+        for path in _env_value("IMAGE_UPLOAD_ALLOWED_DIRS", "blog-images").split(",")
         if path.strip()
     ]
 
@@ -77,6 +112,11 @@ class Config:
         if not cls.TISTORY_BLOG_NAME:
             raise ValueError(
                 "TISTORY_BLOG_NAME이 설정되지 않았습니다. "
+                "예: sample.tistory.com이면 TISTORY_BLOG_NAME=sample"
+            )
+        if not BLOG_NAME_PATTERN.fullmatch(cls.TISTORY_BLOG_NAME):
+            raise ValueError(
+                "TISTORY_BLOG_NAME이 유효하지 않습니다. "
                 "예: sample.tistory.com이면 TISTORY_BLOG_NAME=sample"
             )
 

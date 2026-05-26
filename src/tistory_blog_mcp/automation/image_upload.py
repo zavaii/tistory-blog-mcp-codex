@@ -12,6 +12,8 @@ from playwright.async_api import Frame, Page, TimeoutError as PlaywrightTimeoutE
 from .selectors import (
     POST_WRITE_CONTENT_BODY,
     POST_WRITE_FILE_INPUT,
+    POST_WRITE_IMAGE_ATTACH_BTN,
+    POST_WRITE_IMAGE_MENU_ITEM,
     POST_WRITE_IMAGE_UPLOAD_BTN,
     POST_WRITE_UPLOADED_IMAGE,
 )
@@ -108,6 +110,14 @@ async def _editor_contexts(page: Page) -> list[Page | Frame]:
     return editor_contexts or contexts
 
 
+async def _upload_control_contexts(page: Page) -> list[Page | Frame]:
+    contexts: list[Page | Frame] = [page]
+    for context in [*(await _editor_contexts(page)), *page.frames]:
+        if context not in contexts:
+            contexts.append(context)
+    return contexts
+
+
 async def _image_sources(page: Page) -> set[str]:
     sources: set[str] = set()
     for context in await _editor_contexts(page):
@@ -143,27 +153,100 @@ async def _set_file_input_directly(page: Page, image_path: Path) -> bool:
     return False
 
 
+async def _candidate_locators(
+    context: Page | Frame,
+    selectors: str | list[str],
+    *,
+    limit: int = 10,
+) -> list[tuple[Any, str]]:
+    candidates = []
+    for selector in _as_list(selectors):
+        try:
+            locator_group = context.locator(selector)
+            count = await locator_group.count()
+            for index in range(min(count, limit)):
+                locator = locator_group.nth(index)
+                has_box = await locator.evaluate(
+                    """
+                    (node) => {
+                      const rect = node.getBoundingClientRect();
+                      const style = window.getComputedStyle(node);
+                      return rect.width > 0
+                        && rect.height > 0
+                        && style.display !== 'none'
+                        && style.pointerEvents !== 'none';
+                    }
+                    """
+                )
+                if has_box:
+                    candidates.append((locator, selector))
+        except Exception as exc:
+            logger.debug("Candidate locator lookup failed (%s): %s", selector, exc)
+    return candidates
+
+
+async def _click_locator(locator: Any) -> None:
+    try:
+        await locator.click(timeout=3000)
+    except Exception:
+        await locator.evaluate("(node) => node.click()")
+
+
+async def _set_files_from_click(page: Page, locator: Any, image_path: Path) -> bool:
+    try:
+        async with page.expect_file_chooser(timeout=5000) as chooser_info:
+            await _click_locator(locator)
+        file_chooser = await chooser_info.value
+        await file_chooser.set_files(str(image_path))
+        return True
+    except PlaywrightTimeoutError:
+        return False
+
+
+async def _click_tistory_attach_photo_item(page: Page, image_path: Path) -> bool:
+    for context in await _upload_control_contexts(page):
+        for attach_button, attach_selector in await _candidate_locators(
+            context,
+            POST_WRITE_IMAGE_ATTACH_BTN,
+        ):
+            try:
+                await _click_locator(attach_button)
+                await page.wait_for_timeout(300)
+
+                for menu_context in [page, *page.frames]:
+                    for menu_item, menu_selector in await _candidate_locators(
+                        menu_context,
+                        POST_WRITE_IMAGE_MENU_ITEM,
+                    ):
+                        if await _set_files_from_click(page, menu_item, image_path):
+                            return True
+                        logger.debug(
+                            "Photo menu item did not open chooser: %s", menu_selector
+                        )
+                logger.debug(
+                    "Attach menu opened without a visible photo item: %s",
+                    attach_selector,
+                )
+            except Exception as exc:
+                logger.debug("Attach photo upload failed (%s): %s", attach_selector, exc)
+    return False
+
+
 async def _click_upload_button_with_file_chooser(
     page: Page,
     image_path: Path,
 ) -> bool:
-    for context in await _editor_contexts(page):
-        for selector in _as_list(POST_WRITE_IMAGE_UPLOAD_BTN):
-            try:
-                button = context.locator(selector).first
-                if await button.count() == 0:
-                    continue
-
-                async with page.expect_file_chooser(timeout=5000) as chooser_info:
-                    await button.click(timeout=3000)
-                file_chooser = await chooser_info.value
-                await file_chooser.set_files(str(image_path))
+    for context in await _upload_control_contexts(page):
+        for button, selector in await _candidate_locators(
+            context,
+            POST_WRITE_IMAGE_UPLOAD_BTN,
+        ):
+            if await _set_files_from_click(page, button, image_path):
+                logger.info("Clicked direct image upload selector: %s", selector)
                 return True
-            except PlaywrightTimeoutError:
-                logger.debug("File chooser did not open for selector: %s", selector)
-            except Exception as exc:
-                logger.debug("Upload button failed (%s): %s", selector, exc)
-    return False
+            logger.debug("File chooser did not open for selector: %s", selector)
+
+    return await _click_tistory_attach_photo_item(page, image_path)
 
 
 async def wait_for_upload_complete(
@@ -206,6 +289,8 @@ async def upload_image(
             "Image upload control not found",
             details={
                 "button_selectors": POST_WRITE_IMAGE_UPLOAD_BTN,
+                "attach_button_selectors": POST_WRITE_IMAGE_ATTACH_BTN,
+                "menu_item_selectors": POST_WRITE_IMAGE_MENU_ITEM,
                 "file_input_selectors": POST_WRITE_FILE_INPUT,
             },
         )

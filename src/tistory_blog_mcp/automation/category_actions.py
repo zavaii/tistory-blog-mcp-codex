@@ -1,25 +1,19 @@
 """티스토리 카테고리 조회 자동화."""
 
 import logging
-import re
 from typing import Any, Optional
 
 from playwright.async_api import Page
 
-from ..config import config
+from ..config import BLOG_NAME_PATTERN, config, normalize_tistory_blog_name
 from ..utils.error_handler import handle_playwright_error
 
 
 logger = logging.getLogger(__name__)
 
 
-BLOG_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
-
-
 def normalize_blog_name(blog_name: Optional[str]) -> str:
-    name = (blog_name or config.TISTORY_BLOG_NAME).strip().strip("/")
-    if name.endswith(".tistory.com"):
-        name = name.removesuffix(".tistory.com")
+    name = normalize_tistory_blog_name(blog_name or config.TISTORY_BLOG_NAME)
     if not BLOG_NAME_PATTERN.fullmatch(name):
         raise ValueError("유효하지 않은 티스토리 블로그 이름입니다.")
     return name
