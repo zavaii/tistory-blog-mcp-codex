@@ -9,6 +9,7 @@ from typing import Optional
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
 
 from .selectors import LOGIN_BTN, LOGIN_ID_INPUT, LOGIN_KAKAO_BUTTON, LOGIN_PW_INPUT
+from ..config import config
 from ..utils.exceptions import LoginError, InvalidCredentialsError
 
 
@@ -36,10 +37,11 @@ async def _click_first(page: Page, selectors: str | list[str], timeout: int = 30
     for selector in _as_list(selectors):
         try:
             locator = page.locator(selector).first
-            if await locator.count() > 0:
-                await locator.click(timeout=timeout)
-                logger.info("Clicked selector: %s", selector)
-                return True
+            await locator.wait_for(state="visible", timeout=timeout)
+            await locator.click(timeout=timeout)
+            await asyncio.sleep(config.ACTION_DELAY_SECONDS)
+            logger.info("Clicked selector: %s", selector)
+            return True
         except Exception as exc:
             logger.debug("Selector click failed (%s): %s", selector, exc)
     return False
@@ -54,10 +56,11 @@ async def _fill_first(
     for selector in _as_list(selectors):
         try:
             locator = page.locator(selector).first
-            if await locator.count() > 0:
-                await locator.fill(value, timeout=timeout)
-                logger.info("Filled selector: %s", selector)
-                return True
+            await locator.wait_for(state="visible", timeout=timeout)
+            await locator.fill(value, timeout=timeout)
+            await asyncio.sleep(config.ACTION_DELAY_SECONDS)
+            logger.info("Filled selector: %s", selector)
+            return True
         except Exception as exc:
             logger.debug("Selector fill failed (%s): %s", selector, exc)
     return False

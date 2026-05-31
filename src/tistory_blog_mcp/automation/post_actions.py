@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from typing import Any, Optional
+from urllib.parse import urljoin
 
 from playwright.async_api import Frame, Locator, Page, TimeoutError as PlaywrightTimeout
 
@@ -26,6 +27,12 @@ logger = logging.getLogger(__name__)
 
 class TistoryBlogPostError(PostError):
     """티스토리 글쓰기 관련 에러."""
+
+
+async def _action_pause(multiplier: float = 1.0) -> None:
+    delay = max(config.ACTION_DELAY_SECONDS * multiplier, 0)
+    if delay:
+        await asyncio.sleep(delay)
 
 
 def _as_list(selectors: str | list[str]) -> list[str]:
@@ -79,6 +86,7 @@ async def _click_first(
                     if not await locator.is_visible():
                         continue
                     await locator.click(timeout=timeout)
+                    await _action_pause()
                     logger.info("Clicked selector: %s", selector)
                     return selector
             except Exception as exc:
@@ -110,6 +118,7 @@ async def _click_first_in_dialog(
                     if not await locator.is_visible():
                         continue
                     await locator.click(timeout=timeout)
+                    await _action_pause()
                     logger.info("Clicked dialog selector: %s", selector)
                     return selector
             except Exception as exc:
@@ -120,6 +129,7 @@ async def _click_first_in_dialog(
 async def _replace_text(page: Page, locator: Locator, value: str) -> None:
     try:
         await locator.fill(value, timeout=5000)
+        await _action_pause()
         return
     except Exception:
         pass
@@ -143,13 +153,16 @@ async def _replace_text(page: Page, locator: Locator, value: str) -> None:
             """,
             value,
         )
+        await _action_pause()
         return
     except Exception:
         pass
 
     await locator.click(timeout=5000)
+    await _action_pause()
     await page.keyboard.press("ControlOrMeta+A")
     await page.keyboard.insert_text(value)
+    await _action_pause()
 
 
 async def _close_editor_popups(page: Page) -> None:
@@ -165,7 +178,7 @@ async def _close_editor_popups(page: Page) -> None:
             locator = page.locator(selector).first
             if await locator.count() > 0:
                 await locator.click(timeout=1500)
-                await asyncio.sleep(0.2)
+                await _action_pause(0.5)
         except Exception:
             continue
 
@@ -272,6 +285,49 @@ async def _wait_for_action_result(
         await asyncio.sleep(0.5)
 
     raise TistoryBlogPostError(f"{action_name} 완료 여부를 확인할 수 없습니다.")
+
+
+async def _find_public_post_url(
+    page: Page,
+    *,
+    title: str,
+    blog_name: Optional[str] = None,
+) -> str | None:
+    """발행 후 편집 화면에 남는 경우 블로그 첫 화면에서 공개 글 URL을 찾습니다."""
+    safe_blog_name = normalize_blog_name(blog_name)
+    blog_url = f"https://{safe_blog_name}.tistory.com/"
+
+    try:
+        await page.goto(blog_url, wait_until="domcontentloaded", timeout=15000)
+        try:
+            await page.wait_for_load_state("networkidle", timeout=5000)
+        except PlaywrightTimeout:
+            pass
+
+        links = await page.locator("a").evaluate_all(
+            """
+            (nodes, title) => nodes
+              .map((node) => ({
+                href: node.getAttribute('href') || '',
+                text: (node.textContent || '').trim(),
+                label: node.getAttribute('data-tiara-name')
+                  || node.getAttribute('data-tiara-copy')
+                  || ''
+              }))
+              .filter((item) => item.href && (item.text.includes(title) || item.label === title))
+            """,
+            title,
+        )
+    except Exception as exc:
+        logger.debug("Published post URL lookup failed: %s", exc)
+        return None
+
+    for item in links:
+        href = item.get("href", "")
+        if href and not href.startswith("#"):
+            return urljoin(blog_url, href)
+
+    return None
 
 
 async def _wait_for_editor_ready(page: Page, timeout_ms: int = 20000) -> None:
@@ -422,9 +478,11 @@ async def select_category(page: Page, category: Optional[str]) -> None:
         pass
 
     await locator.click(timeout=3000)
+    await _action_pause()
     option = page.get_by_text(category, exact=True).first
     if await option.count() > 0:
         await option.click(timeout=3000)
+        await _action_pause()
         logger.info("카테고리 선택 완료(text): %s", category)
         return
 
@@ -481,8 +539,9 @@ async def select_public_publish_option(page: Page) -> None:
         await public_option.check(timeout=5000, force=True)
     except Exception:
         await public_option.click(timeout=5000, force=True)
+    await _action_pause()
 
-    await asyncio.sleep(0.3)
+    await _action_pause(0.5)
 
     try:
         checked = await public_option.is_checked(timeout=1000)
@@ -493,12 +552,17 @@ async def select_public_publish_option(page: Page) -> None:
         raise TistoryBlogPostError("공개 발행 옵션을 선택할 수 없습니다.")
 
 
-async def publish_post(page: Page) -> dict[str, Any]:
+async def publish_post(
+    page: Page,
+    *,
+    title: str,
+    blog_name: Optional[str] = None,
+) -> dict[str, Any]:
     clicked = await _click_first(page, POST_WRITE_COMPLETE_BTN)
     if not clicked:
         raise TistoryBlogPostError("완료/발행 버튼을 찾을 수 없습니다.")
 
-    await asyncio.sleep(1)
+    await _action_pause()
     await select_public_publish_option(page)
 
     # 발행 설정 레이어가 열리는 경우 최종 발행 버튼을 한 번 더 누릅니다.
@@ -508,11 +572,25 @@ async def publish_post(page: Page) -> dict[str, Any]:
     if not final_clicked:
         raise TistoryBlogPostError("최종 발행 버튼을 찾을 수 없습니다.")
 
-    post_url = await _wait_for_action_result(
-        page,
-        action_name="발행",
-        success_markers=["발행되었습니다", "게시되었습니다", "공개 발행되었습니다", "발행 완료"],
-    )
+    try:
+        post_url = await _wait_for_action_result(
+            page,
+            action_name="발행",
+            success_markers=[
+                "발행되었습니다",
+                "게시되었습니다",
+                "공개 발행되었습니다",
+                "발행 완료",
+            ],
+        )
+    except TistoryBlogPostError:
+        post_url = await _find_public_post_url(
+            page,
+            title=title,
+            blog_name=blog_name,
+        )
+        if not post_url:
+            raise
 
     return {
         "success": True,
@@ -534,15 +612,24 @@ async def create_blog_post(
     """티스토리 글을 작성하고 발행 또는 임시저장합니다."""
     await navigate_to_post_write_page(page, blog_name=blog_name)
     await fill_post_title(page, title)
+    await _action_pause()
     await fill_post_content(page, content)
+    await _action_pause()
     await select_category(page, category)
+    await _action_pause()
     await fill_tags(page, tags)
+    await _action_pause()
 
     image_results = []
     if images:
         image_results = await upload_images(page, images)
+        await _action_pause()
 
-    result = await publish_post(page) if publish else await save_draft(page)
+    result = (
+        await publish_post(page, title=title, blog_name=blog_name)
+        if publish
+        else await save_draft(page)
+    )
     result.update(
         {
             "title": title,

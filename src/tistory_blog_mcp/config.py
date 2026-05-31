@@ -74,6 +74,7 @@ class Config:
 
     HEADLESS: bool = _bool_from_env("HEADLESS", "true")
     SLOW_MO: int = int(_env_value("SLOW_MO", "0"))
+    ACTION_DELAY_SECONDS: float = float(_env_value("ACTION_DELAY_SECONDS", "0.8"))
 
     LOG_LEVEL: str = _env_value("LOG_LEVEL", "INFO").upper()
     SAVE_DEBUG_ARTIFACTS: bool = _bool_from_env("SAVE_DEBUG_ARTIFACTS", "false")

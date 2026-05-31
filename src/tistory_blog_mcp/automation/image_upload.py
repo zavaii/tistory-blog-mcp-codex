@@ -17,7 +17,7 @@ from .selectors import (
     POST_WRITE_IMAGE_UPLOAD_BTN,
     POST_WRITE_UPLOADED_IMAGE,
 )
-from ..config import get_allowed_image_dirs
+from ..config import config, get_allowed_image_dirs
 from ..utils.exceptions import ElementNotFoundError, TimeoutError, UploadError
 from ..utils.retry import retry_on_error
 
@@ -39,6 +39,12 @@ SUPPORTED_IMAGE_EXTENSIONS = {
 
 def _as_list(selectors: str | list[str]) -> list[str]:
     return selectors if isinstance(selectors, list) else [selectors]
+
+
+async def _action_pause(multiplier: float = 1.0) -> None:
+    delay = max(config.ACTION_DELAY_SECONDS * multiplier, 0)
+    if delay:
+        await asyncio.sleep(delay)
 
 
 def validate_image_path_allowed(image_path: Path) -> Path:
@@ -147,6 +153,7 @@ async def _set_file_input_directly(page: Page, image_path: Path) -> bool:
                 locator = context.locator(selector).first
                 if await locator.count() > 0:
                     await locator.set_input_files(str(image_path))
+                    await _action_pause()
                     return True
             except Exception as exc:
                 logger.debug("Direct file input failed (%s): %s", selector, exc)
@@ -190,6 +197,7 @@ async def _click_locator(locator: Any) -> None:
         await locator.click(timeout=3000)
     except Exception:
         await locator.evaluate("(node) => node.click()")
+    await _action_pause()
 
 
 async def _set_files_from_click(page: Page, locator: Any, image_path: Path) -> bool:
@@ -198,6 +206,7 @@ async def _set_files_from_click(page: Page, locator: Any, image_path: Path) -> b
             await _click_locator(locator)
         file_chooser = await chooser_info.value
         await file_chooser.set_files(str(image_path))
+        await _action_pause()
         return True
     except PlaywrightTimeoutError:
         return False
@@ -211,7 +220,7 @@ async def _click_tistory_attach_photo_item(page: Page, image_path: Path) -> bool
         ):
             try:
                 await _click_locator(attach_button)
-                await page.wait_for_timeout(300)
+                await _action_pause(0.5)
 
                 for menu_context in [page, *page.frames]:
                     for menu_item, menu_selector in await _candidate_locators(
@@ -370,4 +379,5 @@ async def upload_images(
         else:
             result = await upload_image(page, image, wait_for_complete=wait_for_complete)
         results.append(result)
+        await _action_pause()
     return results

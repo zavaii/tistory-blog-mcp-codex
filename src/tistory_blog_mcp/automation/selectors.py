@@ -11,7 +11,9 @@ class TistorySelectors:
 
     LOGIN = {
         "kakao_login": [
+            "a.link_kakao_id",
             "a[href*='kakao']",
+            "a:has-text('카카오계정으로 로그인')",
             "button:has-text('카카오')",
             "a:has-text('카카오계정 로그인')",
             "a:has-text('카카오 로그인')",
